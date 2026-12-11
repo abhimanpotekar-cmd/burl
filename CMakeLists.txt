@@ -83,6 +83,7 @@ target_compile_definitions(burl PRIVATE
 )
 
 if(MSVC)
+    set_property(TARGET burl PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(burl PRIVATE
             /W4
             /utf-8
@@ -92,6 +93,10 @@ else()
     target_compile_options(burl PRIVATE
             -Wall
             -Wextra
+    )
+    target_link_options(burl PRIVATE
+            -static-libgcc
+            -static-libstdc++
     )
 endif()
 
@@ -116,3 +121,15 @@ add_custom_command(TARGET burl POST_BUILD
         "$<TARGET_FILE_DIR:burl>/config/default_rules.json"
         COMMENT "Syncing config/default_rules.json to output directory"
 )
+
+if(MINGW)
+    get_filename_component(MINGW_BIN_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    if(EXISTS "${MINGW_BIN_DIR}/libwinpthread-1.dll")
+        add_custom_command(TARGET burl POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${MINGW_BIN_DIR}/libwinpthread-1.dll"
+                "$<TARGET_FILE_DIR:burl>/libwinpthread-1.dll"
+                COMMENT "Copying libwinpthread-1.dll to output directory"
+        )
+    endif()
+endif()

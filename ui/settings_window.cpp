@@ -7,9 +7,10 @@
 #include <imgui_impl_dx11.h>
 #include <d3d11.h>
 #include <windows.h>
-#include <vector>
+#include <array>
+#include <cstdio>
 #include <string>
-#include <sstream>
+#include <vector>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -112,6 +113,32 @@ std::string WideToUtf8(std::wstring_view wide) {
     return result;
 }
 
+std::wstring Utf8ToWide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    int size = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring result(size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), result.data(), size);
+    return result;
+}
+
+template <size_t N>
+void CopyStringToBuffer(char (&buf)[N], const std::string& value) {
+    std::snprintf(buf, N, "%s", value.c_str());
+}
+
+std::string TrimAscii(std::string_view input) {
+    size_t start = 0;
+    while (start < input.size() && (input[start] == ' ' || input[start] == '\t' || input[start] == '\r' || input[start] == '\n')) {
+        ++start;
+    }
+    size_t end = input.size();
+    while (end > start && (input[end - 1] == ' ' || input[end - 1] == '\t' || input[end - 1] == '\r' || input[end - 1] == '\n')) {
+        --end;
+    }
+    return std::string(input.substr(start, end - start));
+}
+
 }
 
 int SettingsWindow::Run() {
@@ -147,8 +174,11 @@ int SettingsWindow::Run() {
 
     std::vector<InstalledBrowser> detectedBrowsers = Win32Integration::DetectInstalledBrowsers();
     std::string statusMessage;
-    char domainBuffer[256] = "";
+    std::vector<std::array<char, 256>> domainInputs(config.rules.size());
     char newRuleName[128] = "New Rule";
+    char newBrowserKey[64] = "";
+    char newBrowserName[128] = "";
+    char newBrowserPath[512] = "";
 
     bool done = false;
     while (!done) {
@@ -228,34 +258,102 @@ int SettingsWindow::Run() {
                 statusMessage = "Rescanned and merged detected browsers.";
             }
             ImGui::Spacing();
-            for (const auto& [bKey, bVal] : config.browsers) {
+            std::string browserToRemove;
+            for (auto& [bKey, bVal] : config.browsers) {
+                ImGui::PushID(bKey.c_str());
                 bool exists = Win32Integration::PathExists(bVal.exe_path);
                 ImGui::Bullet();
-                ImGui::Text("%s - %s", bKey.c_str(), WideToUtf8(bVal.name).c_str());
+                ImGui::Text("%s", bKey.c_str());
                 ImGui::SameLine();
                 if (exists) {
                     ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.2f, 1.0f), "[Installed]");
                 } else {
                     ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "[Not Found on Disk]");
                 }
-                ImGui::TextDisabled("  Path: %s", WideToUtf8(bVal.exe_path.wstring()).c_str());
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Remove")) {
+                    browserToRemove = bKey;
+                }
+
+                char nameBuf[128];
+                CopyStringToBuffer(nameBuf, WideToUtf8(bVal.name));
+                ImGui::PushItemWidth(220);
+                if (ImGui::InputText("Name", nameBuf, sizeof(nameBuf))) {
+                    bVal.name = Utf8ToWide(nameBuf);
+                }
+                ImGui::PopItemWidth();
+
+                char pathBuf[512];
+                CopyStringToBuffer(pathBuf, WideToUtf8(bVal.exe_path.wstring()));
+                ImGui::PushItemWidth(480);
+                if (ImGui::InputText("Exe Path", pathBuf, sizeof(pathBuf))) {
+                    bVal.exe_path = std::filesystem::path(Utf8ToWide(pathBuf));
+                }
+                ImGui::PopItemWidth();
+
+                char argsBuf[256];
+                CopyStringToBuffer(argsBuf, WideToUtf8(bVal.args));
+                ImGui::PushItemWidth(320);
+                if (ImGui::InputText("Args", argsBuf, sizeof(argsBuf))) {
+                    bVal.args = Utf8ToWide(argsBuf);
+                }
+                ImGui::PopItemWidth();
+
+                ImGui::Spacing();
+                ImGui::PopID();
+            }
+            if (!browserToRemove.empty()) {
+                config.browsers.erase(browserToRemove);
+                if (config.default_browser == browserToRemove) {
+                    config.default_browser.clear();
+                }
+            }
+
+            ImGui::Separator();
+            ImGui::Text("Add Custom Browser:");
+            ImGui::PushItemWidth(110);
+            ImGui::InputText("Key##new_browser_key", newBrowserKey, sizeof(newBrowserKey));
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            ImGui::PushItemWidth(160);
+            ImGui::InputText("Name##new_browser_name", newBrowserName, sizeof(newBrowserName));
+            ImGui::PopItemWidth();
+            ImGui::PushItemWidth(400);
+            ImGui::InputText("Exe Path##new_browser_path", newBrowserPath, sizeof(newBrowserPath));
+            ImGui::PopItemWidth();
+            ImGui::SameLine();
+            if (ImGui::Button("Add Browser")) {
+                std::string key = TrimAscii(newBrowserKey);
+                std::string path = TrimAscii(newBrowserPath);
+                std::string name = TrimAscii(newBrowserName);
+                if (!key.empty() && !path.empty()) {
+                    config.browsers[key] = BrowserConfig{Utf8ToWide(name.empty() ? key : name), std::filesystem::path(Utf8ToWide(path)), L""};
+                    newBrowserKey[0] = '\0';
+                    newBrowserName[0] = '\0';
+                    newBrowserPath[0] = '\0';
+                    statusMessage = "Added browser: " + key;
+                }
             }
         }
 
         if (ImGui::CollapsingHeader("Domain Routing Rules & Fallback Chains", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (domainInputs.size() != config.rules.size()) {
+                domainInputs.resize(config.rules.size());
+            }
             for (size_t r = 0; r < config.rules.size(); ++r) {
                 ImGui::PushID(static_cast<int>(r));
                 Rule& rule = config.rules[r];
                 ImGui::Checkbox("##rule_enabled", &rule.enabled);
                 ImGui::SameLine();
                 char ruleNameBuf[128];
-                strncpy_s(ruleNameBuf, rule.name.c_str(), sizeof(ruleNameBuf));
+                CopyStringToBuffer(ruleNameBuf, rule.name);
                 if (ImGui::InputText("##rule_name", ruleNameBuf, sizeof(ruleNameBuf))) {
                     rule.name = ruleNameBuf;
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Delete Rule")) {
                     config.rules.erase(config.rules.begin() + r);
+                    domainInputs.erase(domainInputs.begin() + r);
                     ImGui::PopID();
                     break;
                 }
@@ -274,12 +372,15 @@ int SettingsWindow::Run() {
                 }
 
                 ImGui::PushItemWidth(220);
-                ImGui::InputText("##add_domain_input", domainBuffer, sizeof(domainBuffer));
+                ImGui::InputText("##add_domain_input", domainInputs[r].data(), domainInputs[r].size());
                 ImGui::PopItemWidth();
                 ImGui::SameLine();
-                if (ImGui::Button("Add Domain") && domainBuffer[0] != '\0') {
-                    rule.domains.push_back(domainBuffer);
-                    domainBuffer[0] = '\0';
+                if (ImGui::Button("Add Domain")) {
+                    std::string trimmed = TrimAscii(domainInputs[r].data());
+                    if (!trimmed.empty()) {
+                        rule.domains.push_back(std::move(trimmed));
+                        domainInputs[r].fill('\0');
+                    }
                 }
 
                 ImGui::Text("  Fallback Chain Priority (Left/Top = First Attempt):");
@@ -325,15 +426,19 @@ int SettingsWindow::Run() {
             ImGui::InputText("##new_rule_name", newRuleName, sizeof(newRuleName));
             ImGui::PopItemWidth();
             ImGui::SameLine();
-            if (ImGui::Button("Create New Rule") && newRuleName[0] != '\0') {
-                Rule newRule;
-                newRule.name = newRuleName;
-                newRule.enabled = true;
-                if (!config.default_browser.empty()) {
-                    newRule.fallback_chain.push_back(config.default_browser);
+            if (ImGui::Button("Create New Rule")) {
+                std::string ruleTitle = TrimAscii(newRuleName);
+                if (!ruleTitle.empty()) {
+                    Rule newRule;
+                    newRule.name = std::move(ruleTitle);
+                    newRule.enabled = true;
+                    if (!config.default_browser.empty()) {
+                        newRule.fallback_chain.push_back(config.default_browser);
+                    }
+                    config.rules.push_back(std::move(newRule));
+                    domainInputs.emplace_back();
+                    CopyStringToBuffer(newRuleName, "New Rule");
                 }
-                config.rules.push_back(newRule);
-                strncpy_s(newRuleName, "New Rule", sizeof(newRuleName));
             }
         }
 
